@@ -14,6 +14,7 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
 ### Backend: `node_helper.js`
 
 - Initializes configured providers
+- Tracks frontend instances independently by MagicMirror identifier
 - Merges holdings from SnapTrade, Coinbase, and manual JSON input
 - Fetches prices and forex rates
 - Applies currency conversion and optional manual price overrides
@@ -45,6 +46,12 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
    - `mutual_fund` -> EODHD when configured, otherwise Twelve Data fallback
    - `cash` -> fixed 1.00 value
 6. Results are cached and sent to the frontend through `MMM-FINTECH_DATA`.
+
+## Multi-Instance Behavior
+
+- Holdings, pricing, cache files, and history storage are shared across instances.
+- Frontend-specific state such as selected chart period is tracked per module instance.
+- Backend scheduling uses one shared runtime derived from the registered instances, while display-mode choices remain frontend-only.
 
 ## Pricing Refresh Flow
 

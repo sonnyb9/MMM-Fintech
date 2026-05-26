@@ -12,6 +12,7 @@ Module.register("MMM-Fintech", {
     chartMode: "combined",
     chartPeriod: "1M",
     showPeriodSelector: false,
+    assetTypes: [],
     historyRetention: 1825,
     hourlyRetention: 720,
     cryptoAsForex: [],
@@ -109,12 +110,15 @@ Module.register("MMM-Fintech", {
     this.pendingChartRender = null;
 
     this.sendSocketNotification("MMM-FINTECH_INIT", {
+      identifier: this.identifier,
       config: this.config
     });
 
     var self = this;
     setTimeout(function () {
-      self.sendSocketNotification("MMM-FINTECH_SYNC", {});
+      self.sendSocketNotification("MMM-FINTECH_SYNC", {
+        identifier: self.identifier
+      });
     }, 5000);
   },
 
@@ -158,8 +162,10 @@ Module.register("MMM-Fintech", {
     wrapper.style.fontSize = this.config.fontSize + "%";
 
     var displayHoldings = this.getDisplayHoldings();
+    var displaySummary = this.getDisplaySummary(displayHoldings);
+    var forexToShow = this.getDisplayForex();
 
-    if (!displayHoldings.length && !this.cryptoForex.length) {
+    if (!displayHoldings.length && !forexToShow.length) {
       var header = document.createElement("div");
       header.className = "mmm-fintech-header";
       header.innerHTML = this.config.title;
@@ -173,13 +179,13 @@ Module.register("MMM-Fintech", {
     }
 
     if (this.config.displayMode === "ticker") {
-      return this.buildTickerDom(wrapper, displayHoldings);
+      return this.buildTickerDom(wrapper, displayHoldings, displaySummary);
     }
 
-    return this.buildTableDom(wrapper, displayHoldings);
+    return this.buildTableDom(wrapper, displayHoldings, displaySummary);
   },
 
-  buildTableDom: function (wrapper, displayHoldings) {
+  buildTableDom: function (wrapper, displayHoldings, displaySummary) {
     var header = document.createElement("div");
     header.className = "mmm-fintech-header";
     header.innerHTML = this.config.title;
@@ -191,7 +197,7 @@ Module.register("MMM-Fintech", {
     if (displayHoldings.length > 0) {
       this.buildHoldingsRows(table, displayHoldings);
       if (this.config.showQuantity) {
-        this.buildTotalRow(table);
+        this.buildTotalRow(table, displaySummary);
       }
     }
 
@@ -231,7 +237,7 @@ Module.register("MMM-Fintech", {
     return wrapper;
   },
 
-  buildTickerDom: function (wrapper, displayHoldings) {
+  buildTickerDom: function (wrapper, displayHoldings, displaySummary) {
     wrapper.className = "mmm-fintech mmm-fintech-ticker-wrapper";
 
     var tickerContainer = document.createElement("div");
@@ -240,13 +246,13 @@ Module.register("MMM-Fintech", {
     var tickerTrack = document.createElement("div");
     tickerTrack.className = "mmm-fintech-ticker-track";
 
-    var totalChange = this.totalChange24h;
+    var totalChange = displaySummary.totalChange24h;
     var totalItem = document.createElement("span");
     totalItem.className = "mmm-fintech-ticker-item mmm-fintech-ticker-total";
     var totalChangeClass = totalChange > 0 ? "positive" : totalChange < 0 ? "negative" : "";
     var totalChangeStr = totalChange !== null ? this.formatChangePercent(totalChange) : "";
     totalItem.innerHTML = "<span class='ticker-symbol'>Portfolio:</span> " +
-      "<span class='ticker-price'>" + this.formatCurrency(this.totalValue) + "</span> " +
+      "<span class='ticker-price'>" + this.formatCurrency(displaySummary.totalValue) + "</span> " +
       "<span class='ticker-change " + totalChangeClass + "'>" + totalChangeStr + "</span>";
     tickerTrack.appendChild(totalItem);
 
@@ -594,10 +600,14 @@ Module.register("MMM-Fintech", {
   },
 
   getDisplayHoldings: function () {
-    var self = this;
+    var assetTypes = this.getConfiguredAssetTypes();
     var cryptoAsForex = this.config.cryptoAsForex || [];
 
     return this.holdings.filter(function (h) {
+      var holdingType = h.type || "crypto";
+      if (assetTypes && assetTypes.indexOf(holdingType) === -1) {
+        return false;
+      }
       if (h.type === "crypto" && cryptoAsForex.indexOf(h.symbol) !== -1) {
         return false;
       }
@@ -605,18 +615,80 @@ Module.register("MMM-Fintech", {
     });
   },
 
-  getDisplayForex: function () {
-    var result = [];
-
-    for (var i = 0; i < this.forex.length; i++) {
-      var fx = this.forex[i];
-      if (fx.error) continue;
-      if (fx.isInverse) continue;
-      result.push(fx);
+  getConfiguredAssetTypes: function () {
+    if (!Array.isArray(this.config.assetTypes) || this.config.assetTypes.length === 0) {
+      return null;
     }
 
-    for (var j = 0; j < this.cryptoForex.length; j++) {
-      result.push(this.cryptoForex[j]);
+    var normalized = [];
+    for (var i = 0; i < this.config.assetTypes.length; i++) {
+      var assetType = this.config.assetTypes[i];
+      if (typeof assetType !== "string") {
+        continue;
+      }
+
+      var trimmed = assetType.trim().toLowerCase();
+      if (!trimmed || normalized.indexOf(trimmed) !== -1) {
+        continue;
+      }
+
+      normalized.push(trimmed);
+    }
+
+    return normalized.length > 0 ? normalized : null;
+  },
+
+  getDisplaySummary: function (displayHoldings) {
+    var totalValue = 0;
+    var totalCostBasis = 0;
+    var gainLossComparableValue = 0;
+    var weightedChange = 0;
+    var weightedValue = 0;
+
+    for (var i = 0; i < displayHoldings.length; i++) {
+      var holding = displayHoldings[i];
+      var value = holding.value || 0;
+
+      totalValue += value;
+
+      if (holding.costBasis > 0 && value > 0) {
+        totalCostBasis += holding.costBasis;
+        gainLossComparableValue += value;
+      }
+
+      if (value > 0 && holding.change24h !== null && holding.change24h !== undefined) {
+        weightedChange += value * holding.change24h;
+        weightedValue += value;
+      }
+    }
+
+    return {
+      totalValue: totalValue,
+      totalCostBasis: totalCostBasis,
+      totalGainLossPercent: totalCostBasis > 0 ? ((gainLossComparableValue - totalCostBasis) / totalCostBasis) * 100 : null,
+      totalChange24h: weightedValue > 0 ? weightedChange / weightedValue : null
+    };
+  },
+
+  getDisplayForex: function () {
+    var assetTypes = this.getConfiguredAssetTypes();
+    var showStandardForex = !assetTypes || assetTypes.indexOf("forex") !== -1;
+    var showCryptoForex = !assetTypes || assetTypes.indexOf("crypto") !== -1;
+    var result = [];
+
+    if (showStandardForex) {
+      for (var i = 0; i < this.forex.length; i++) {
+        var fx = this.forex[i];
+        if (fx.error) continue;
+        if (fx.isInverse) continue;
+        result.push(fx);
+      }
+    }
+
+    if (showCryptoForex) {
+      for (var j = 0; j < this.cryptoForex.length; j++) {
+        result.push(this.cryptoForex[j]);
+      }
     }
 
     return result;
@@ -709,7 +781,7 @@ Module.register("MMM-Fintech", {
     }
   },
 
-  buildTotalRow: function (table) {
+  buildTotalRow: function (table, displaySummary) {
     var row = document.createElement("tr");
     row.className = "mmm-fintech-total-row";
 
@@ -730,7 +802,7 @@ Module.register("MMM-Fintech", {
 
     var valueCell = document.createElement("td");
     valueCell.className = "mmm-fintech-total-value";
-    valueCell.innerHTML = this.formatCurrency(this.totalValue);
+    valueCell.innerHTML = this.formatCurrency(displaySummary.totalValue);
     row.appendChild(valueCell);
 
     var emptyChange = document.createElement("td");
@@ -739,13 +811,13 @@ Module.register("MMM-Fintech", {
     if (this.config.showGainLoss) {
       var totalGainLossCell = document.createElement("td");
       totalGainLossCell.className = "mmm-fintech-total-gainloss";
-      if (this.totalGainLossPercent !== null && this.totalGainLossPercent !== undefined) {
-        if (this.totalGainLossPercent > 0) {
+      if (displaySummary.totalGainLossPercent !== null && displaySummary.totalGainLossPercent !== undefined) {
+        if (displaySummary.totalGainLossPercent > 0) {
           totalGainLossCell.classList.add("positive");
-          totalGainLossCell.innerHTML = "+" + this.totalGainLossPercent.toFixed(2) + "%";
-        } else if (this.totalGainLossPercent < 0) {
+          totalGainLossCell.innerHTML = "+" + displaySummary.totalGainLossPercent.toFixed(2) + "%";
+        } else if (displaySummary.totalGainLossPercent < 0) {
           totalGainLossCell.classList.add("negative");
-          totalGainLossCell.innerHTML = this.totalGainLossPercent.toFixed(2) + "%";
+          totalGainLossCell.innerHTML = displaySummary.totalGainLossPercent.toFixed(2) + "%";
         } else {
           totalGainLossCell.innerHTML = "0.00%";
         }
@@ -917,6 +989,32 @@ Module.register("MMM-Fintech", {
     return sorted;
   },
 
+  getChartAssetScope: function () {
+    var assetTypes = this.getConfiguredAssetTypes();
+    if (!assetTypes) {
+      return "all";
+    }
+
+    var hasCrypto = assetTypes.indexOf("crypto") !== -1;
+    var hasTraditional = false;
+    for (var i = 0; i < assetTypes.length; i++) {
+      if (assetTypes[i] !== "crypto") {
+        hasTraditional = true;
+        break;
+      }
+    }
+
+    if (hasCrypto && !hasTraditional) {
+      return "crypto";
+    }
+
+    if (!hasCrypto && hasTraditional) {
+      return "traditional";
+    }
+
+    return "all";
+  },
+
   formatQuantity: function (qty) {
     if (qty >= 1) {
       return qty.toFixed(4);
@@ -957,6 +1055,7 @@ Module.register("MMM-Fintech", {
   buildChartSection: function () {
     var section = document.createElement("div");
     section.className = "mmm-fintech-chart-section";
+    var chartAssetScope = this.getChartAssetScope();
 
     if (this.config.showPeriodSelector) {
       var periodSelector = document.createElement("div");
@@ -980,7 +1079,7 @@ Module.register("MMM-Fintech", {
 
     var chartMode = this.config.chartMode;
 
-    if (chartMode === "combined") {
+    if (chartAssetScope === "crypto" || chartAssetScope === "traditional" || chartMode === "combined") {
       var chartContainer = document.createElement("div");
       chartContainer.className = "mmm-fintech-chart-container";
       var canvas = document.createElement("canvas");
@@ -1064,18 +1163,33 @@ Module.register("MMM-Fintech", {
   renderCharts: function () {
     var chartMode = this.config.chartMode;
     var data = this.chartData;
+    var chartAssetScope = this.getChartAssetScope();
 
     if (!data || data.length === 0) {
       return;
     }
 
-    if (chartMode === "combined") {
+    if (chartAssetScope === "crypto") {
+      this.renderChart("main", data, "cryptoValue", "Crypto", true);
+    } else if (chartAssetScope === "traditional") {
+      this.renderChart("main", data, "traditionalValue", "Traditional Investments");
+    } else if (chartMode === "combined") {
       this.renderChart("main", data, "totalValue", "Portfolio Value");
     } else if (chartMode === "separate") {
       this.renderChart("traditional", data, "traditionalValue", "Traditional");
       this.renderChart("crypto", data, "cryptoValue", "Crypto", true);
     } else if (chartMode === "exclude-crypto") {
-      this.renderChart("main", data, "traditionalValue", "Traditional Investments");
+      var traditionalData = [];
+      for (var i = 0; i < data.length; i++) {
+        var point = Object.assign({}, data[i]);
+        if (typeof point.traditionalValue === "number") {
+          point.traditionalChartValue = point.traditionalValue;
+        } else {
+          point.traditionalChartValue = (point.totalValue || 0) - (point.cryptoValue || 0);
+        }
+        traditionalData.push(point);
+      }
+      this.renderChart("main", traditionalData, "traditionalChartValue", "Traditional Investments");
     } else {
       this.renderChart("main", data, "totalValue", "Portfolio Value");
     }
@@ -1399,10 +1513,17 @@ Module.register("MMM-Fintech", {
       }
     });
 
-    this.sendSocketNotification("MMM-FINTECH_GET_HISTORY", { period: period });
+    this.sendSocketNotification("MMM-FINTECH_GET_HISTORY", {
+      identifier: this.identifier,
+      period: period
+    });
   },
 
   socketNotificationReceived: function (notification, payload) {
+    if (payload && payload.identifier && payload.identifier !== this.identifier) {
+      return;
+    }
+
     if (notification === "MMM-FINTECH_DATA") {
       this.holdings = payload.holdings || [];
       this.forex = payload.forex || [];
@@ -1424,7 +1545,10 @@ Module.register("MMM-Fintech", {
       if (this.config.showCharts && !this.historyRequested) {
         this.historyRequested = true;
         Log.info("[MMM-Fintech] Auto-requesting chart history for period: " + this.selectedPeriod);
-        this.sendSocketNotification("MMM-FINTECH_GET_HISTORY", { period: this.selectedPeriod });
+        this.sendSocketNotification("MMM-FINTECH_GET_HISTORY", {
+          identifier: this.identifier,
+          period: this.selectedPeriod
+        });
       }
     }
 

@@ -24,9 +24,12 @@ module.exports = NodeHelper.create({
     this.marketStateCache = null;
     this.marketStateTimeout = null;
     this.historyManager = null;
-    this.pendingHistoryPeriods = [];
+    this.pendingHistoryRequests = [];
     this.runtimeStarted = false;
     this.isSyncingHoldings = false;
+    this.instances = {};
+    this.primaryInstanceId = null;
+    this.providersInitialized = false;
   },
 
   log: function(msg) {
@@ -85,18 +88,205 @@ module.exports = NodeHelper.create({
       forex: this.canUpdateAssetType("forex")
     };
   },
+
+  getInstanceIds: function() {
+    return Object.keys(this.instances);
+  },
+
+  getPrimaryInstanceConfig: function() {
+    if (this.primaryInstanceId && this.instances[this.primaryInstanceId]) {
+      return this.instances[this.primaryInstanceId].config;
+    }
+
+    var instanceIds = this.getInstanceIds();
+    if (instanceIds.length > 0) {
+      this.primaryInstanceId = instanceIds[0];
+      return this.instances[this.primaryInstanceId].config;
+    }
+
+    return null;
+  },
+
+  getMergedIntervalConfig: function(key, fallback, mode) {
+    var instanceIds = this.getInstanceIds();
+    var selectedValue = null;
+
+    for (var i = 0; i < instanceIds.length; i++) {
+      var value = this.instances[instanceIds[i]].config[key];
+      if (typeof value !== "number" || value <= 0) {
+        continue;
+      }
+
+      if (selectedValue === null) {
+        selectedValue = value;
+      } else if (mode === "max") {
+        selectedValue = Math.max(selectedValue, value);
+      } else {
+        selectedValue = Math.min(selectedValue, value);
+      }
+    }
+
+    return selectedValue !== null ? selectedValue : fallback;
+  },
+
+  getEarliestSyncTime: function(fallback) {
+    var instanceIds = this.getInstanceIds();
+    var selectedValue = null;
+    var selectedMinutes = null;
+
+    for (var i = 0; i < instanceIds.length; i++) {
+      var value = this.instances[instanceIds[i]].config.holdingsSyncTime;
+      if (typeof value !== "string") {
+        continue;
+      }
+
+      var parts = value.split(":");
+      if (parts.length !== 2) {
+        continue;
+      }
+
+      var hours = parseInt(parts[0], 10);
+      var minutes = parseInt(parts[1], 10);
+      if (!Number.isFinite(hours) || !Number.isFinite(minutes)) {
+        continue;
+      }
+
+      var totalMinutes = (hours * 60) + minutes;
+      if (selectedMinutes === null || totalMinutes < selectedMinutes) {
+        selectedMinutes = totalMinutes;
+        selectedValue = value;
+      }
+    }
+
+    return selectedValue || fallback;
+  },
+
+  buildRuntimeConfig: function() {
+    var primaryConfig = this.getPrimaryInstanceConfig();
+    if (!primaryConfig) {
+      return this.config || null;
+    }
+
+    var runtimeConfig = Object.assign({}, primaryConfig);
+    runtimeConfig.cryptoPriceUpdateInterval = this.getMergedIntervalConfig(
+      "cryptoPriceUpdateInterval",
+      primaryConfig.cryptoPriceUpdateInterval || 5 * 60 * 1000,
+      "min"
+    );
+    runtimeConfig.stockPriceUpdateInterval = this.getMergedIntervalConfig(
+      "stockPriceUpdateInterval",
+      primaryConfig.stockPriceUpdateInterval || 20 * 60 * 1000,
+      "min"
+    );
+    runtimeConfig.historyRetention = this.getMergedIntervalConfig(
+      "historyRetention",
+      primaryConfig.historyRetention || 1825,
+      "max"
+    );
+    runtimeConfig.hourlyRetention = this.getMergedIntervalConfig(
+      "hourlyRetention",
+      primaryConfig.hourlyRetention || 720,
+      "max"
+    );
+    runtimeConfig.holdingsSyncTime = this.getEarliestSyncTime(primaryConfig.holdingsSyncTime || "07:45");
+    return runtimeConfig;
+  },
+
+  syncHistoryManagerConfig: function() {
+    if (!this.historyManager || !this.config) {
+      return;
+    }
+
+    this.historyManager.config = this.config;
+    this.historyManager.retentionDays = this.config.historyRetention || 1825;
+    this.historyManager.hourlyRetentionHours = this.config.hourlyRetention || 720;
+  },
+
+  refreshProviderConfigs: function() {
+    var providerNames = Object.keys(this.providers);
+    for (var i = 0; i < providerNames.length; i++) {
+      this.providers[providerNames[i]].config = this.config;
+    }
+  },
+
+  refreshRuntimeConfig: function() {
+    this.config = this.buildRuntimeConfig();
+    this.syncHistoryManagerConfig();
+    this.refreshProviderConfigs();
+
+    if (this.runtimeStarted) {
+      this.schedulePriceUpdates();
+      this.scheduleNextHoldingsSync();
+    }
+  },
+
+  registerInstance: function(identifier, config) {
+    if (!identifier) {
+      return;
+    }
+
+    if (!this.primaryInstanceId) {
+      this.primaryInstanceId = identifier;
+    }
+
+    var existing = this.instances[identifier] || {};
+    var instanceConfig = config || existing.config || {};
+
+    this.instances[identifier] = {
+      config: instanceConfig,
+      selectedPeriod: existing.selectedPeriod || instanceConfig.chartPeriod || "1M"
+    };
+
+    this.refreshRuntimeConfig();
+  },
+
+  setInstancePeriod: function(identifier, period) {
+    if (!identifier || !period || !this.instances[identifier]) {
+      return;
+    }
+
+    this.instances[identifier].selectedPeriod = period;
+  },
+
+  sendDataToInstance: function(identifier, cache) {
+    if (!identifier) {
+      return;
+    }
+
+    var payload = Object.assign({}, cache, { identifier: identifier });
+    this.sendSocketNotification("MMM-FINTECH_DATA", payload);
+  },
+
+  broadcastData: function(cache) {
+    var instanceIds = this.getInstanceIds();
+    for (var i = 0; i < instanceIds.length; i++) {
+      this.sendDataToInstance(instanceIds[i], cache);
+    }
+  },
+
+  instanceHasChartsEnabled: function(identifier) {
+    return !!(
+      identifier &&
+      this.instances[identifier] &&
+      this.instances[identifier].config &&
+      this.instances[identifier].config.showCharts
+    );
+  },
+
   socketNotificationReceived: async function(notification, payload) {
+    payload = payload || {};
+
     if (notification === "MMM-FINTECH_INIT") {
-      this.config = payload.config;
-      this.ensureHistoryManager(payload.config);
+      this.registerInstance(payload.identifier, payload.config);
+      this.ensureHistoryManager();
       this.initProviders();
       if (!this.marketStateCache) {
         await this.refreshMarketStateWithTimeout(1500);
       }
-      this.loadCachedData();
+      this.loadCachedData(payload.identifier);
       this.ensureRuntimeStarted();
       this.syncIfStale();
-      this.flushPendingHistoryRequests();
+      this.flushPendingHistoryRequests(payload.identifier);
     }
 
     if (notification === "MMM-FINTECH_SYNC") {
@@ -105,47 +295,70 @@ module.exports = NodeHelper.create({
     }
 
     if (notification === "MMM-FINTECH_GET_HISTORY") {
-      this.log("Received history request for period: " + payload.period);
+      this.log("Received history request for " + payload.identifier + " period: " + payload.period);
       if (!this.ensureHistoryManager()) {
-        this.pendingHistoryPeriods.push(payload.period);
+        this.pendingHistoryRequests.push({
+          identifier: payload.identifier,
+          period: payload.period
+        });
         this.log("Deferring history request until initialization completes");
         return;
       }
-      this.sendHistoryDataForPeriod(payload.period);
+      this.setInstancePeriod(payload.identifier, payload.period);
+      this.sendHistoryDataForInstance(payload.identifier, payload.period);
     }
   },
 
   ensureHistoryManager: function(configOverride) {
-    if (this.historyManager) {
-      return true;
-    }
-
     if (configOverride) {
       this.config = configOverride;
+    }
+
+    if (!this.config) {
+      this.config = this.buildRuntimeConfig();
     }
 
     if (!this.config) {
       return false;
     }
 
-    this.historyManager = new HistoryManager(this.path, this.config);
+    if (!this.historyManager) {
+      this.historyManager = new HistoryManager(this.path, this.config);
+    } else {
+      this.syncHistoryManagerConfig();
+    }
     return true;
   },
 
-  flushPendingHistoryRequests: function() {
-    if (!this.pendingHistoryPeriods.length || !this.ensureHistoryManager()) {
+  flushPendingHistoryRequests: function(identifier) {
+    if (!this.pendingHistoryRequests.length || !this.ensureHistoryManager()) {
       return;
     }
 
-    var periods = this.pendingHistoryPeriods.slice();
-    this.pendingHistoryPeriods = [];
+    var requests = [];
+    var remaining = [];
+    for (var i = 0; i < this.pendingHistoryRequests.length; i++) {
+      var request = this.pendingHistoryRequests[i];
+      if (!identifier || request.identifier === identifier) {
+        requests.push(request);
+      } else {
+        remaining.push(request);
+      }
+    }
+    this.pendingHistoryRequests = remaining;
 
-    for (var i = 0; i < periods.length; i++) {
-      this.sendHistoryDataForPeriod(periods[i]);
+    for (var j = 0; j < requests.length; j++) {
+      this.setInstancePeriod(requests[j].identifier, requests[j].period);
+      this.sendHistoryDataForInstance(requests[j].identifier, requests[j].period);
     }
   },
 
   initProviders: function() {
+    if (this.providersInitialized) {
+      this.refreshProviderConfigs();
+      return;
+    }
+
     var coinbase = providers.createProvider("coinbase");
     if (coinbase.init(this.config, this.path)) {
       this.providers.coinbase = coinbase;
@@ -182,6 +395,8 @@ module.exports = NodeHelper.create({
       this.logError("INIT", "No providers initialized");
       this.sendSocketNotification("MMM-FINTECH_ERROR", { hasError: true });
     }
+
+    this.providersInitialized = true;
   },
 
   getProviderForSymbol: function(holding) {
@@ -617,7 +832,7 @@ module.exports = NodeHelper.create({
       cache.marketStatusFetchedAt = this.marketStateCache ? this.marketStateCache.fetchedAt : null;
       cache.marketStatusSource = this.marketStateCache ? this.marketStateCache.source : "schedule-fallback";
       fs.writeFileSync(this.dataPath, JSON.stringify(cache, null, 2));
-      this.sendSocketNotification("MMM-FINTECH_DATA", cache);
+      this.broadcastData(cache);
     } catch (error) {
       this.logWarning("MARKET_STATE", "Failed to apply refreshed market status to cache", error.message);
     }
@@ -925,26 +1140,43 @@ module.exports = NodeHelper.create({
   },
 
   sendHistoryData: function() {
-    if (!this.ensureHistoryManager() || !this.config.showCharts) {
+    if (!this.ensureHistoryManager()) {
       return;
     }
 
-    var period = this.currentHistoryPeriod || this.config.chartPeriod || "1M";
-    var data = this.historyManager.getChartData(period);
-    this.sendSocketNotification("MMM-FINTECH_HISTORY", { data: data, period: period });
+    var instanceIds = this.getInstanceIds();
+    for (var i = 0; i < instanceIds.length; i++) {
+      if (this.instanceHasChartsEnabled(instanceIds[i])) {
+        this.sendHistoryDataForInstance(instanceIds[i]);
+      }
+    }
   },
 
-  sendHistoryDataForPeriod: function(period) {
+  sendHistoryDataForInstance: function(identifier, period) {
     if (!this.ensureHistoryManager()) {
-      this.pendingHistoryPeriods.push(period);
+      this.pendingHistoryRequests.push({
+        identifier: identifier,
+        period: period
+      });
       this.log("Deferring history send until initialization completes");
       return;
     }
 
-    this.currentHistoryPeriod = period || this.currentHistoryPeriod || this.config.chartPeriod || "1M";
-    var data = this.historyManager.getChartData(this.currentHistoryPeriod);
-    this.log("Sending " + data.length + " history data points for period: " + this.currentHistoryPeriod);
-    this.sendSocketNotification("MMM-FINTECH_HISTORY", { data: data, period: this.currentHistoryPeriod });
+    if (!identifier || !this.instances[identifier] || !this.instanceHasChartsEnabled(identifier)) {
+      return;
+    }
+
+    var instance = this.instances[identifier];
+    var selectedPeriod = period || instance.selectedPeriod || instance.config.chartPeriod || this.config.chartPeriod || "1M";
+    instance.selectedPeriod = selectedPeriod;
+
+    var data = this.historyManager.getChartData(selectedPeriod);
+    this.log("Sending " + data.length + " history data points for " + identifier + " period: " + selectedPeriod);
+    this.sendSocketNotification("MMM-FINTECH_HISTORY", {
+      identifier: identifier,
+      data: data,
+      period: selectedPeriod
+    });
   },
 
   syncHoldings: async function() {
@@ -1067,12 +1299,15 @@ module.exports = NodeHelper.create({
 
       var totalValue = 0;
       var totalCostBasis = 0;
+      var gainLossComparableValue = 0;
       var cryptoAsForex = this.config.cryptoAsForex || [];
       for (var j = 0; j < allHoldings.length; j++) {
         var h = allHoldings[j];
 
         if (h.costBasis > 0 && h.value > 0) {
           h.gainLossPercent = ((h.value - h.costBasis) / h.costBasis) * 100;
+          gainLossComparableValue += h.value;
+          totalCostBasis += h.costBasis;
         } else {
           h.gainLossPercent = null;
         }
@@ -1081,12 +1316,11 @@ module.exports = NodeHelper.create({
           continue;
         }
         totalValue += h.value;
-        totalCostBasis += h.costBasis || 0;
       }
 
       var totalGainLossPercent = null;
       if (totalCostBasis > 0) {
-        totalGainLossPercent = ((totalValue - totalCostBasis) / totalCostBasis) * 100;
+        totalGainLossPercent = ((gainLossComparableValue - totalCostBasis) / totalCostBasis) * 100;
       }
 
       var cache = {
@@ -1119,7 +1353,7 @@ module.exports = NodeHelper.create({
       this.recordSnapshot(allHoldings, true);
 
       this.clearError();
-      this.sendSocketNotification("MMM-FINTECH_DATA", cache);
+      this.broadcastData(cache);
 
     } catch (error) {
       this.logError("SYNC", "Holdings sync failed", error.message);
@@ -1241,12 +1475,15 @@ module.exports = NodeHelper.create({
 
       var totalValue = 0;
       var totalCostBasis = 0;
+      var gainLossComparableValue = 0;
       var cryptoAsForex = this.config.cryptoAsForex || [];
       for (var j = 0; j < cache.holdings.length; j++) {
         var h = cache.holdings[j];
 
         if (h.costBasis > 0 && h.value > 0) {
           h.gainLossPercent = ((h.value - h.costBasis) / h.costBasis) * 100;
+          gainLossComparableValue += h.value;
+          totalCostBasis += h.costBasis;
         } else {
           h.gainLossPercent = null;
         }
@@ -1255,12 +1492,11 @@ module.exports = NodeHelper.create({
           continue;
         }
         totalValue += h.value;
-        totalCostBasis += h.costBasis || 0;
       }
 
       var totalGainLossPercent = null;
       if (totalCostBasis > 0) {
-        totalGainLossPercent = ((totalValue - totalCostBasis) / totalCostBasis) * 100;
+        totalGainLossPercent = ((gainLossComparableValue - totalCostBasis) / totalCostBasis) * 100;
       }
 
       cache.totalValue = totalValue;
@@ -1292,7 +1528,7 @@ module.exports = NodeHelper.create({
       this.recordSnapshot(cache.holdings, false);
 
       this.clearError();
-      this.sendSocketNotification("MMM-FINTECH_DATA", cache);
+      this.broadcastData(cache);
 
     } catch (error) {
       this.logError("PRICE_UPDATE", "Price update failed", error.message);
@@ -1300,7 +1536,7 @@ module.exports = NodeHelper.create({
     }
   },
 
-  loadCachedData: function() {
+  loadCachedData: function(identifier) {
     if (fs.existsSync(this.dataPath)) {
       try {
         var data = fs.readFileSync(this.dataPath, "utf8");
@@ -1309,7 +1545,11 @@ module.exports = NodeHelper.create({
         cache.marketStatusFetchedAt = this.marketStateCache ? this.marketStateCache.fetchedAt : null;
         cache.marketStatusSource = this.marketStateCache ? this.marketStateCache.source : "schedule-fallback";
         this.log("Loaded cached data");
-        this.sendSocketNotification("MMM-FINTECH_DATA", cache);
+        if (identifier) {
+          this.sendDataToInstance(identifier, cache);
+        } else {
+          this.broadcastData(cache);
+        }
       } catch (error) {
         this.logError("CACHE", "Failed to load cache", error.message);
       }
@@ -1317,6 +1557,10 @@ module.exports = NodeHelper.create({
       this.log("No cache file found");
     }
 
-    this.sendHistoryData();
+    if (identifier) {
+      this.sendHistoryDataForInstance(identifier);
+    } else {
+      this.sendHistoryData();
+    }
   }
 });

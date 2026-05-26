@@ -147,6 +147,7 @@ class EODHDProvider extends BaseProvider {
     var candidates = symbol.indexOf(".") !== -1
       ? [symbol]
       : [symbol + ".US", symbol + ".NMFQS"];
+    var lastNonInvalidError = null;
 
     for (var i = 0; i < candidates.length; i++) {
       var ticker = candidates[i];
@@ -164,7 +165,14 @@ class EODHDProvider extends BaseProvider {
         if (classified.code === "RATE_LIMIT" || classified.code === "AUTH_ERROR") {
           throw error;
         }
+        if (classified.code !== "INVALID_SYMBOL") {
+          lastNonInvalidError = error;
+        }
       }
+    }
+
+    if (lastNonInvalidError) {
+      throw lastNonInvalidError;
     }
 
     var invalidSymbolError = new Error("Invalid or unavailable symbol: " + symbol);

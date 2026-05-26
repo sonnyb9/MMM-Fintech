@@ -28,6 +28,7 @@ If you need to manually account for pending settlements, you can add the expecte
 - **Manual Holdings**: Support for manual entry without any API registrations
 - **Cost Basis & Gain/Loss**: Display unrealized gain/loss percentages
 - **Portfolio Charts**: Visual performance tracking over time
+- **Multi-Instance Aware Charts**: Multiple MMM-Fintech modules can keep independent chart-period state
 - **Real-time Pricing**: Configurable update intervals by asset type
 - **Market Hours Scheduling**: Limit stock/forex polling to market hours
 - **24h Change**: Shows percent change for each holding
@@ -295,6 +296,8 @@ Create `manual-holdings.json` in the module folder for any holdings not covered 
 - `manualPrice` - Optional local override price per share/unit when the pricing provider does not support the symbol
 - `manualChange24h` - Optional 24h change percentage paired with `manualPrice` (defaults to `0`)
 
+When `costBasis` is missing for a holding, its row will still render, but aggregate portfolio G/L excludes that holding until basis data is available.
+
 **Forex Pairs**: Inverse rates shown as a column (can be hidden via `showInverseForex: false`)
 
 **Note**: You must update this file manually whenever your holdings change. If using SnapTrade, this file is only needed for holdings at unsupported brokerages.
@@ -321,6 +324,7 @@ Create `manual-holdings.json` in the module folder for any holdings not covered 
 | `showForex` | `true` | `true`, `false` | Show the forex rates section |
 | `showInverseForex` | `true` | `true`, `false` | Show inverse rates in the forex section |
 | `cryptoAsForex` | `[]` | Array of crypto symbol strings, for example `["BTC", "ETH"]` | Treat selected crypto holdings as forex-style rates |
+| `assetTypes` | `[]` | Array of asset type strings: `crypto`, `stock`, `etf`, `mutual_fund`, `cash`, `forex` | Limit an instance to specific asset types; empty array shows all |
 | `sortBy` | `"value"` | `"value"`, `"name"` | Sort holdings by descending value or by symbol/name |
 | `maxRetries` | `6` | Any non-negative integer | Maximum retry attempts for provider API requests |
 | `holdingsSyncTime` | `"07:45"` | Time string in `HH:MM` 24-hour format | Daily holdings sync time |
@@ -333,6 +337,15 @@ Create `manual-holdings.json` in the module folder for any holdings not covered 
 | `historyRetention` | `1825` | Any positive integer | Daily-history retention in days |
 | `hourlyRetention` | `720` | Any positive integer | Hourly-history retention in hours |
 | `marketHours` | See below | Object with `stock`, `etf`, `mutual_fund`, and `forex` schedules | Market-hour polling schedules by asset type |
+
+## Multi-Instance Behavior
+
+If you run more than one `MMM-Fintech` module in the same MagicMirror instance:
+
+- Holdings, pricing, cache data, and chart history storage are shared across all `MMM-Fintech` instances.
+- Display settings such as `displayMode` and frontend chart selection state such as `chartPeriod` are tracked per instance.
+- `assetTypes` can be used per instance to show crypto on one module and traditional assets on another while still sharing the same backend holdings data.
+- `MMM-Fintech` now routes chart-history responses by module identifier so one instance can use `1W` while another uses `1M` without stomping each other.
 
 ## Market Hours Scheduling
 
@@ -441,6 +454,26 @@ config: {
   chartMode: "separate"
 }
 ```
+
+### Crypto-Only Instance
+```javascript
+config: {
+  assetTypes: ["crypto"],
+  displayMode: "ticker",
+  showCharts: true
+}
+```
+
+### Traditional-Only Instance
+```javascript
+config: {
+  assetTypes: ["stock", "etf", "mutual_fund", "cash"],
+  displayMode: "table",
+  showCharts: true
+}
+```
+
+When `assetTypes` is used, holdings rows and ticker totals are filtered exactly for that instance. Chart history can cleanly follow `crypto`-only and broad traditional-only splits, but narrower non-crypto subsets such as only `stock` + `etf` still rely on the shared traditional-history series.
 
 ## Ticker Mode
 
