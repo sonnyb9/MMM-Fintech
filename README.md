@@ -635,9 +635,16 @@ pm2 logs <your-magicmirror-pm2-process> --lines 100 | grep -i fintech
 ### Force Holdings Sync
 
 ```bash
-rm ~/MagicMirror/modules/MMM-Fintech/cache.json
-pm2 restart <your-magicmirror-pm2-process>
+touch ~/MagicMirror/modules/MMM-Fintech/force-sync.flag
 ```
+
+On the next 15-second helper poll, `MMM-Fintech` will bypass the normal stale-cache check and run a full holdings sync immediately.
+
+Notes:
+
+- This is safer than deleting `cache.json` because it preserves the last known good data until the fresh sync completes.
+- On startup, the helper now bootstraps from the active MagicMirror config file (`MM_CONFIG_FILE` when set, otherwise `config/config.js`), so forced syncs still work after a process restart even before a browser opens the module.
+- If you prefer a local wrapper command, create one on your host that touches `force-sync.flag`.
 
 ### Diagnostic Test Scripts
 

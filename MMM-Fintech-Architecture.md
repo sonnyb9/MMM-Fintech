@@ -14,11 +14,13 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
 ### Backend: `node_helper.js`
 
 - Initializes configured providers
+- Bootstraps module config from the active MagicMirror config file on startup
 - Tracks frontend instances independently by MagicMirror identifier
 - Merges holdings from SnapTrade, Coinbase, and manual JSON input
 - Fetches prices and forex rates
 - Applies currency conversion and optional manual price overrides
 - Maintains `cache.json` and `history.json`
+- Watches `force-sync.flag` for manual holdings refresh requests
 - Enforces market-hours-aware polling for traditional assets
 
 ### Providers
@@ -36,16 +38,17 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
 
 ## Holdings Flow
 
-1. Frontend sends `MMM-FINTECH_INIT` with config.
-2. Backend initializes providers and loads cached data immediately if available.
-3. Backend performs a holdings sync on startup when cache is missing, stale, or `manual-holdings.json` changed.
-4. Holdings sources are merged by `symbol:type`.
-5. Pricing is assigned by asset type:
+1. Backend bootstraps from the active MagicMirror config file on startup when available.
+2. Frontend sends `MMM-FINTECH_INIT` with config and per-instance state once the module is visible.
+3. Backend initializes providers and loads cached data immediately if available.
+4. Backend performs a holdings sync on startup when cache is missing, stale, contains recoverable mutual-fund pricing gaps, or `manual-holdings.json` changed.
+5. Holdings sources are merged by `symbol:type`.
+6. Pricing is assigned by asset type:
    - `crypto` -> Coinbase
    - `stock`, `etf`, `forex` -> Twelve Data
    - `mutual_fund` -> EODHD when configured, otherwise Twelve Data fallback
    - `cash` -> fixed 1.00 value
-6. Results are cached and sent to the frontend through `MMM-FINTECH_DATA`.
+7. Results are cached and sent to the frontend through `MMM-FINTECH_DATA`.
 
 ## Multi-Instance Behavior
 
@@ -78,6 +81,8 @@ Supported chart modes:
 - `cache.json` - latest merged holdings, prices, warnings, timestamps, and market status
 - `history.json` - hourly and daily chart snapshots
 - `manual-holdings.json` - optional user-supplied holdings and forex pairs
+- `runtime-state.json` - persisted instance/runtime config used for backend recovery
+- `force-sync.flag` - optional local trigger file for an immediate holdings sync
 
 ## Security Model
 

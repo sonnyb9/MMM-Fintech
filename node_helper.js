@@ -9,9 +9,12 @@ module.exports = NodeHelper.create({
     this.log("MMM-Fintech node_helper started");
     this.dataPath = path.join(this.path, "cache.json");
     this.manualHoldingsPath = path.join(this.path, "manual-holdings.json");
+    this.runtimeStatePath = path.join(this.path, "runtime-state.json");
+    this.forceSyncFlagPath = path.join(this.path, "force-sync.flag");
     this.cryptoPriceInterval = null;
     this.stockPriceInterval = null;
     this.holdingsTimeout = null;
+    this.forceSyncPollInterval = null;
     this.lastError = null;
     this.invalidSymbols = [];
     this.rateLimitedSymbols = [];
@@ -30,6 +33,10 @@ module.exports = NodeHelper.create({
     this.instances = {};
     this.primaryInstanceId = null;
     this.providersInitialized = false;
+    this.startForceSyncWatcher();
+    if (!this.bootstrapInstancesFromMagicMirrorConfig()) {
+      this.restorePersistedRuntimeState();
+    }
   },
 
   log: function(msg) {
@@ -54,6 +61,166 @@ module.exports = NodeHelper.create({
     this.log("WARN [" + category + "] " + message + (details ? " - " + details : ""));
   },
 
+  startForceSyncWatcher: function() {
+    var self = this;
+
+    if (this.forceSyncPollInterval) {
+      clearInterval(this.forceSyncPollInterval);
+    }
+
+    this.forceSyncPollInterval = setInterval(function() {
+      self.checkForceSyncFlag();
+    }, 15000);
+  },
+
+  getMagicMirrorRoot: function() {
+    return path.resolve(this.path, "..", "..");
+  },
+
+  getMagicMirrorConfigPath: function() {
+    var envConfigPath = process.env.MM_CONFIG_FILE;
+    if (envConfigPath) {
+      return path.isAbsolute(envConfigPath)
+        ? envConfigPath
+        : path.join(this.getMagicMirrorRoot(), envConfigPath);
+    }
+
+    var defaultConfigPath = path.join(this.getMagicMirrorRoot(), "config", "config.js");
+    return fs.existsSync(defaultConfigPath) ? defaultConfigPath : null;
+  },
+
+  loadMagicMirrorConfig: function() {
+    var configPath = this.getMagicMirrorConfigPath();
+    if (!configPath || !fs.existsSync(configPath)) {
+      return null;
+    }
+
+    try {
+      delete require.cache[require.resolve(configPath)];
+      return {
+        path: configPath,
+        config: require(configPath)
+      };
+    } catch (error) {
+      this.logWarning("CONFIG", "Failed to load MagicMirror config", error.message);
+      return null;
+    }
+  },
+
+  bootstrapInstancesFromMagicMirrorConfig: function() {
+    var loaded = this.loadMagicMirrorConfig();
+    if (!loaded || !loaded.config || !Array.isArray(loaded.config.modules)) {
+      return false;
+    }
+
+    var fintechModules = [];
+    for (var i = 0; i < loaded.config.modules.length; i++) {
+      var moduleEntry = loaded.config.modules[i];
+      if (!moduleEntry || moduleEntry.disabled || moduleEntry.module !== "MMM-Fintech") {
+        continue;
+      }
+
+      fintechModules.push({
+        identifier: "startup_config_" + i + "_MMM-Fintech",
+        config: moduleEntry.config || {}
+      });
+    }
+
+    if (fintechModules.length === 0) {
+      return false;
+    }
+
+    this.instances = {};
+    this.primaryInstanceId = null;
+
+    for (var j = 0; j < fintechModules.length; j++) {
+      this.registerInstance(fintechModules[j].identifier, fintechModules[j].config);
+    }
+
+    this.ensureHistoryManager();
+    this.initProviders();
+    this.ensureRuntimeStarted();
+    this.syncIfStale();
+    this.log("Bootstrapped " + fintechModules.length + " MMM-Fintech instance(s) from " + loaded.path);
+    return true;
+  },
+
+  checkForceSyncFlag: function() {
+    if (!fs.existsSync(this.forceSyncFlagPath)) {
+      return;
+    }
+
+    try {
+      fs.unlinkSync(this.forceSyncFlagPath);
+    } catch (error) {
+      this.logWarning("FORCE_SYNC", "Failed to clear force sync flag", error.message);
+      return;
+    }
+
+    this.forceSyncHoldings("flag file");
+  },
+
+  persistRuntimeState: function() {
+    try {
+      var payload = {
+        primaryInstanceId: this.primaryInstanceId,
+        instances: this.instances,
+        savedAt: new Date().toISOString()
+      };
+      fs.writeFileSync(this.runtimeStatePath, JSON.stringify(payload, null, 2));
+    } catch (error) {
+      this.logWarning("STATE", "Failed to persist runtime state", error.message);
+    }
+  },
+
+  restorePersistedRuntimeState: function() {
+    if (!fs.existsSync(this.runtimeStatePath)) {
+      return false;
+    }
+
+    try {
+      var persisted = JSON.parse(fs.readFileSync(this.runtimeStatePath, "utf8"));
+      if (!persisted || !persisted.instances || Object.keys(persisted.instances).length === 0) {
+        return false;
+      }
+
+      this.instances = persisted.instances;
+      this.primaryInstanceId = persisted.primaryInstanceId || Object.keys(this.instances)[0] || null;
+      this.refreshRuntimeConfig();
+      this.ensureHistoryManager();
+      this.initProviders();
+      this.ensureRuntimeStarted();
+      this.syncIfStale();
+      this.log("Restored persisted runtime state for " + Object.keys(this.instances).length + " MMM-Fintech instance(s)");
+      return true;
+    } catch (error) {
+      this.logWarning("STATE", "Failed to restore runtime state", error.message);
+      return false;
+    }
+  },
+
+  forceSyncHoldings: function(reason) {
+    if (!this.config) {
+      this.bootstrapInstancesFromMagicMirrorConfig();
+    }
+
+    if (!this.config) {
+      this.restorePersistedRuntimeState();
+    }
+
+    if (!this.config) {
+      this.logWarning("FORCE_SYNC", "No runtime config available yet; skipping force sync", reason || "manual");
+      return;
+    }
+
+    this.ensureHistoryManager();
+    this.initProviders();
+    this.ensureRuntimeStarted();
+
+    this.log("Force sync requested" + (reason ? " via " + reason : ""));
+    this.syncHoldings();
+  },
+
 
   calculateTotalChange24h: function(holdings, totalValue, cryptoAsForex) {
     if (!holdings || holdings.length === 0 || totalValue <= 0) {
@@ -76,6 +243,87 @@ module.exports = NodeHelper.create({
       return null;
     }
     return weightedSum / includedValue;
+  },
+
+  getHoldingCacheKey: function(symbol, type) {
+    return (symbol || "") + ":" + (type || "crypto");
+  },
+
+  buildHoldingLookup: function(holdings) {
+    var lookup = {};
+    if (!Array.isArray(holdings)) {
+      return lookup;
+    }
+
+    for (var i = 0; i < holdings.length; i++) {
+      var holding = holdings[i];
+      lookup[this.getHoldingCacheKey(holding.symbol, holding.type)] = holding;
+    }
+
+    return lookup;
+  },
+
+  loadExistingCache: function() {
+    if (!fs.existsSync(this.dataPath)) {
+      return null;
+    }
+
+    try {
+      return JSON.parse(fs.readFileSync(this.dataPath, "utf8"));
+    } catch (error) {
+      this.logWarning("CACHE", "Failed to parse existing cache", error.message);
+      return null;
+    }
+  },
+
+  restoreCachedHoldingValue: function(holding, cachedHolding, reason) {
+    if (!holding || !cachedHolding) {
+      return false;
+    }
+
+    if ((holding.type || "crypto") !== "mutual_fund") {
+      return false;
+    }
+
+    if (!(cachedHolding.price > 0) || !(cachedHolding.value > 0)) {
+      return false;
+    }
+
+    holding.price = cachedHolding.price;
+    holding.change24h = cachedHolding.change24h;
+    holding.value = holding.quantity * holding.price;
+    this.logWarning("PRICE_FALLBACK", "Preserving cached mutual fund value for " + holding.symbol, reason);
+    return true;
+  },
+
+  hasRecoverableMutualFundGaps: function(cache) {
+    if (!cache || !Array.isArray(cache.holdings) || !this.providers.eodhd) {
+      return false;
+    }
+
+    var invalidLookup = {};
+    var invalidSymbols = Array.isArray(cache.invalidSymbols) ? cache.invalidSymbols : [];
+    for (var i = 0; i < invalidSymbols.length; i++) {
+      invalidLookup[invalidSymbols[i]] = true;
+    }
+
+    for (var j = 0; j < cache.holdings.length; j++) {
+      var holding = cache.holdings[j];
+      if ((holding.type || "crypto") !== "mutual_fund") {
+        continue;
+      }
+
+      if (invalidLookup[holding.symbol]) {
+        return true;
+      }
+
+      if ((holding.costBasis > 0 || holding.openPnl > 0 || holding.quantity > 0) &&
+          (!holding.price || !holding.value)) {
+        return true;
+      }
+    }
+
+    return false;
   },
 
   getCurrentMarketStatus: function() {
@@ -238,6 +486,7 @@ module.exports = NodeHelper.create({
     };
 
     this.refreshRuntimeConfig();
+    this.persistRuntimeState();
   },
 
   setInstancePeriod: function(identifier, period) {
@@ -292,6 +541,10 @@ module.exports = NodeHelper.create({
     if (notification === "MMM-FINTECH_SYNC") {
       this.ensureRuntimeStarted();
       this.syncIfStale();
+    }
+
+    if (notification === "MMM-FINTECH_FORCE_SYNC") {
+      this.forceSyncHoldings("socket notification");
     }
 
     if (notification === "MMM-FINTECH_GET_HISTORY") {
@@ -851,16 +1104,15 @@ module.exports = NodeHelper.create({
   },
 
   syncIfStale: function() {
-    if (!fs.existsSync(this.dataPath)) {
+    var cache = this.loadExistingCache();
+
+    if (!cache) {
       this.log("No cache file found, triggering holdings sync");
       this.syncHoldings();
       return;
     }
 
     try {
-      var cacheData = fs.readFileSync(this.dataPath, "utf8");
-      var cache = JSON.parse(cacheData);
-
       if (!cache.lastUpdated) {
         this.log("No lastUpdated timestamp, triggering holdings sync");
         this.syncHoldings();
@@ -872,6 +1124,12 @@ module.exports = NodeHelper.create({
 
       if (currentModTime && currentModTime !== cachedModTime) {
         this.log("manual-holdings.json has changed, triggering sync");
+        this.syncHoldings();
+        return;
+      }
+
+      if (this.hasRecoverableMutualFundGaps(cache)) {
+        this.log("Cache has recoverable mutual fund pricing gaps, triggering sync");
         this.syncHoldings();
         return;
       }
@@ -1191,6 +1449,8 @@ module.exports = NodeHelper.create({
     this.rateLimitedSymbols = [];
     this.snaptradeAuthError = false;
     this.snaptradeTimeoutError = false;
+    var existingCache = this.loadExistingCache();
+    var cachedHoldings = this.buildHoldingLookup(existingCache && existingCache.holdings);
 
     try {
       await this.fetchConversionRate();
@@ -1253,8 +1513,12 @@ module.exports = NodeHelper.create({
         }
 
         var provider = this.getProviderForSymbol(holding);
+        var cachedHolding = cachedHoldings[this.getHoldingCacheKey(holding.symbol, holding.type)];
 
         if (!provider) {
+          if (this.restoreCachedHoldingValue(holding, cachedHolding, "no provider available")) {
+            continue;
+          }
           this.logError("PROVIDER", "No provider available for " + holding.symbol + " (type: " + holding.type + ")");
           holding.price = 0;
           holding.change24h = 0;
@@ -1271,6 +1535,9 @@ module.exports = NodeHelper.create({
             usedEODHDForMutualFunds = true;
           }
         } catch (error) {
+          if (this.restoreCachedHoldingValue(holding, cachedHolding, error.code || error.message || "price fetch failed")) {
+            continue;
+          }
           if (error.code === "INVALID_SYMBOL") {
             if (this.invalidSymbols.indexOf(holding.symbol) === -1) {
               this.invalidSymbols.push(holding.symbol);
@@ -1393,6 +1660,7 @@ module.exports = NodeHelper.create({
         var holding = cache.holdings[i];
         var holdingType = holding.type || "crypto";
         var isHoldingCrypto = holdingType === "crypto";
+        var cachedHolding = holding;
 
         if (isCrypto !== isHoldingCrypto) {
           continue;
@@ -1418,6 +1686,7 @@ module.exports = NodeHelper.create({
         var provider = this.getProviderForSymbol(holding);
 
         if (!provider) {
+          this.restoreCachedHoldingValue(holding, cachedHolding, "no provider available during price update");
           continue;
         }
 
@@ -1431,6 +1700,9 @@ module.exports = NodeHelper.create({
           }
           updatedCount++;
         } catch (error) {
+          if (this.restoreCachedHoldingValue(holding, cachedHolding, error.code || error.message || "price update failed")) {
+            continue;
+          }
           if (error.code === "INVALID_SYMBOL") {
             if (currentInvalidSymbols.indexOf(holding.symbol) === -1) {
               currentInvalidSymbols.push(holding.symbol);
