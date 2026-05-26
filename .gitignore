@@ -13,6 +13,8 @@ QA-TEST-PLAN-v0.8.0.md
 cache.json
 history.json
 history-backup.json
+runtime-state.json
+force-sync.flag
 
 # SnapTrade
 snaptrade-credentials.enc
