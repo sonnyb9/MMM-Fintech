@@ -6,9 +6,9 @@
   "license": "MIT",
   "dependencies": {
     "jsonwebtoken": "^9.0.2",
-    "snaptrade-typescript-sdk": "^9.0.164"
+    "snaptrade-typescript-sdk": "^10.0.18"
   },
   "overrides": {
-    "axios": "^1.13.5"
+    "axios": "^1.18.1"
   }
 }
