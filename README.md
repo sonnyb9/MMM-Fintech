@@ -336,7 +336,36 @@ When `costBasis` is missing for a holding, its row will still render, but aggreg
 | `showPeriodSelector` | `false` | `true`, `false` | Show chart period buttons for touch or click interaction |
 | `historyRetention` | `1825` | Any positive integer | Daily-history retention in days |
 | `hourlyRetention` | `720` | Any positive integer | Hourly-history retention in hours |
+| `snaptradeTradeDetection` | See below | Object with `enabled`, `autoSubscribe`, `pollIntervalMs`, `checkIntervalSeconds`, `cooldownMs`, `accountIds`, and `accountNames` | Optional SnapTrade recent-order watcher that force-syncs holdings when new brokerage order activity is detected |
 | `marketHours` | See below | Object with `stock`, `etf`, `mutual_fund`, and `forex` schedules | Market-hour polling schedules by asset type |
+
+### SnapTrade Trade Detection
+
+If your SnapTrade plan supports recent-order access and you want faster post-trade refreshes, you can enable the optional `snaptradeTradeDetection` watcher. This watcher checks SnapTrade's recent-order endpoint, stores a local baseline in `trade-detection-state.json`, and triggers the existing forced holdings sync when it sees new order activity.
+
+```javascript
+snaptradeTradeDetection: {
+  enabled: true,
+  autoSubscribe: false,
+  includePending: false,
+  baselineOnStart: true,
+  pollIntervalMs: 5 * 60 * 1000,
+  checkIntervalSeconds: 300,
+  cooldownMs: 10 * 60 * 1000,
+  accountIds: [],
+  accountNames: ["Individual - TOD"]
+}
+```
+
+Notes:
+
+- `enabled: true` turns on the watcher.
+- `autoSubscribe: true` asks SnapTrade to create Trade Detection subscriptions for selected accounts when the client has access to that feature.
+- `pollIntervalMs` controls how often MMM-Fintech checks for recent order activity.
+- `checkIntervalSeconds` is only used when `autoSubscribe` is enabled.
+- `cooldownMs` prevents repeated forced syncs when the same order remains at the top of the recent-order feed.
+- `accountIds` or `accountNames` can limit monitoring to specific SnapTrade accounts. Leave both empty to monitor every connected SnapTrade account.
+- SnapTrade may bill recent-order access depending on plan. Check the SnapTrade dashboard before enabling this in production.
 
 ## Multi-Instance Behavior
 
@@ -596,6 +625,8 @@ The module can display portfolio value charts over time.
 | `setup-twelvedata.js` | CLI tool to encrypt Twelve Data API key | Tracked |
 | `setup-snaptrade.js` | CLI tool to encrypt SnapTrade credentials | Tracked |
 | `snaptrade-connect.js` | CLI tool to generate brokerage connection URL | Tracked |
+| `list-trade-detection-subscriptions.js` | CLI diagnostic for active SnapTrade Trade Detection subscriptions | Tracked |
+| `list-recent-orders.js` | CLI diagnostic for SnapTrade recent orders in the last 24 hours | Tracked |
 | `test-eodhd.js` | CLI diagnostic for EODHD mutual fund pricing | Tracked |
 | `cdp_api_key.json` | Original Coinbase key (delete after setup) | Ignored |
 | `cdp-credentials.enc` | Encrypted Coinbase credentials | Ignored |
@@ -606,6 +637,7 @@ The module can display portfolio value charts over time.
 | `manual-holdings.json` | Manual holdings and forex | Ignored |
 | `cache.json` | Cached data | Ignored |
 | `history.json` | Chart history snapshots | Ignored |
+| `trade-detection-state.json` | Recent-order detection baseline and subscription cache | Ignored |
 
 ## Finding Valid Symbols
 
@@ -673,6 +705,8 @@ This runs all five test scripts below and provides a pass/fail summary with timi
 | `test-eodhd.js` | Tests EODHD pricing for mutual funds | After EODHD setup or when a mutual fund is not pricing correctly |
 | `test-full-sync.js` | Tests complete holdings sync across configured providers | When holdings aren't appearing or to debug provider priority |
 | `test-costbasis.js` | Tests cost basis and gain/loss data from SnapTrade | When G/L column shows incorrect values or dashes |
+| `list-trade-detection-subscriptions.js` | Lists active SnapTrade Trade Detection subscriptions for the configured client | When checking whether a client has access to Trade Detection |
+| `list-recent-orders.js` | Lists recent SnapTrade orders from the last 24 hours | When validating the optional trade-detection watcher; may use billed real-time access |
 
 **Example usage:**
 
@@ -685,6 +719,8 @@ node test-snaptrade-provider.js
 node test-twelvedata.js
 node test-eodhd.js
 node test-full-sync.js
+node list-trade-detection-subscriptions.js
+node list-recent-orders.js --account-name "Individual - TOD"
 ```
 
 ### Common Errors

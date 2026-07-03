@@ -25,6 +25,8 @@ SnapTrade is the preferred holdings source for automated brokerage accounts in M
 ## Validation
 
 - `node test-snaptrade-provider.js`
+- `node list-trade-detection-subscriptions.js`
+- `node list-recent-orders.js --account-name "Individual"`
 - `node test-costbasis.js`
 - `node test-full-sync.js`
 - `node health-check.js`
@@ -34,6 +36,21 @@ SnapTrade is the preferred holdings source for automated brokerage accounts in M
 - If SnapTrade is configured, MMM-Fintech does not separately fetch Coinbase holdings from the CDP API
 - Manual holdings are still merged in for unsupported brokerages or temporary adjustments
 - SnapTrade timeout failures are surfaced in the footer and retried on later syncs
+- Trade Detection integration remains optional and disabled by default
+
+## Optional Trade Detection Watcher
+
+MMM-Fintech now supports an optional `snaptradeTradeDetection` runtime config block that:
+
+- polls SnapTrade recent orders on a configurable interval
+- stores a per-account baseline in `trade-detection-state.json`
+- force-syncs holdings when it sees new order activity
+- can optionally attempt to create missing Trade Detection subscriptions when `autoSubscribe: true`
+
+## Billing Notes
+
+- `list-recent-orders.js` uses SnapTrade's recent-order V2 endpoint, which may incur real-time charges depending on plan
+- `list-trade-detection-subscriptions.js` is a safe read-only way to confirm whether the client has active Trade Detection subscriptions
 
 ## Troubleshooting
 

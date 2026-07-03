@@ -13,6 +13,9 @@ All notable changes to MMM-Fintech are documented in this file.
 ### Added
 - `test-eodhd.js` for direct mutual-fund pricing verification when EODHD is configured
 - EODHD initialization coverage in `test-full-sync.js`
+- `list-trade-detection-subscriptions.js` for read-only inspection of active SnapTrade Trade Detection subscriptions
+- `list-recent-orders.js` for read-only inspection of recent SnapTrade orders
+- Optional `snaptradeTradeDetection` runtime watcher that can force-sync holdings after new SnapTrade order activity is detected
 
 ### Changed
 - `test-twelvedata.js` now focuses on the asset classes Twelve Data is the primary pricing path for in this module: stocks, ETFs, and forex
@@ -20,6 +23,7 @@ All notable changes to MMM-Fintech are documented in this file.
 ### Documentation
 - Rewrote the contributor, architecture, and SnapTrade docs to match the current provider stack, chart behavior, and repo workflow
 - Updated README diagnostics, configuration notes, and file inventory to match the live codebase
+- Documented the recent-order billing caveat and clarified that Trade Detection is not yet wired into runtime behavior
 
 ### Cleanup
 - Removed tracked backup/debug artifacts and legacy SnapTrade helper scripts that no longer reflect the supported SDK-based path

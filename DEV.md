@@ -35,6 +35,8 @@ This repo is intended to stay clean enough for normal contributors to clone, con
 
 - `node health-check.js` - runs the main diagnostic suite
 - `node test-snaptrade-provider.js` - validates SnapTrade holdings access
+- `node list-trade-detection-subscriptions.js` - lists active SnapTrade Trade Detection subscriptions for the configured client
+- `node list-recent-orders.js --account-name "Individual"` - read-only recent-order check for the last 24 hours; may use billed real-time SnapTrade access depending on plan
 - `node test-twelvedata.js` - validates stock, ETF, and forex pricing
 - `node test-eodhd.js` - validates mutual fund pricing through EODHD
 - `node test-full-sync.js` - validates provider initialization and merge flow

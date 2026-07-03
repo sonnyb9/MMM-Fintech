@@ -30,6 +30,17 @@ Module.register("MMM-Fintech", {
     tickerStartDelay: 3000,
     tickerPause: 0,
     tickerCollapseCash: false,
+    snaptradeTradeDetection: {
+      enabled: false,
+      autoSubscribe: false,
+      includePending: false,
+      baselineOnStart: true,
+      pollIntervalMs: 5 * 60 * 1000,
+      checkIntervalSeconds: 300,
+      cooldownMs: 10 * 60 * 1000,
+      accountIds: [],
+      accountNames: []
+    },
     marketHours: {
       stock: {
         enabled: true,

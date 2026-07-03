@@ -20,6 +20,7 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
 - Fetches prices and forex rates
 - Applies currency conversion and optional manual price overrides
 - Maintains `cache.json` and `history.json`
+- Maintains `trade-detection-state.json` when optional SnapTrade recent-order detection is enabled
 - Watches `force-sync.flag` for manual holdings refresh requests
 - Enforces market-hours-aware polling for traditional assets
 
@@ -49,6 +50,13 @@ MMM-Fintech is a MagicMirror² module that combines holdings from one or more so
    - `mutual_fund` -> EODHD when configured, otherwise Twelve Data fallback
    - `cash` -> fixed 1.00 value
 7. Results are cached and sent to the frontend through `MMM-FINTECH_DATA`.
+
+## Optional SnapTrade Trade Detection Flow
+
+1. When `snaptradeTradeDetection.enabled` is true, the backend periodically fetches SnapTrade accounts and recent orders.
+2. The watcher stores the newest seen order marker per account in `trade-detection-state.json`.
+3. If a new order appears after the initial baseline, the backend triggers the existing forced holdings sync path.
+4. When `snaptradeTradeDetection.autoSubscribe` is true, the backend also attempts to create missing SnapTrade Trade Detection subscriptions for the selected accounts.
 
 ## Multi-Instance Behavior
 
@@ -82,6 +90,7 @@ Supported chart modes:
 - `history.json` - hourly and daily chart snapshots
 - `manual-holdings.json` - optional user-supplied holdings and forex pairs
 - `runtime-state.json` - persisted instance/runtime config used for backend recovery
+- `trade-detection-state.json` - local baseline for optional SnapTrade recent-order detection
 - `force-sync.flag` - optional local trigger file for an immediate holdings sync
 
 ## Security Model

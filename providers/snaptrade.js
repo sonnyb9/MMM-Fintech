@@ -88,6 +88,15 @@ class SnapTradeProvider {
     return true;
   }
 
+  supportsTradeDetection() {
+    return !!(
+      this.client &&
+      this.client.experimentalEndpoints &&
+      typeof this.client.experimentalEndpoints.listSubscriptions === "function" &&
+      typeof this.client.experimentalEndpoints.getUserAccountRecentOrdersV2 === "function"
+    );
+  }
+
   mapTypeCode(typeCode, cashEquivalent, rawSymbol) {
     if (cashEquivalent) {
       return "cash";
@@ -258,6 +267,98 @@ class SnapTradeProvider {
     }
 
     return holdings;
+  }
+
+  async listAccounts() {
+    if (!this.client || !this.credentials) {
+      throw new Error("SnapTrade provider not initialized");
+    }
+
+    var userId = this.credentials.userId;
+    var userSecret = this.credentials.userSecret;
+    var accountsResp = await this.withRetry(
+      () => this.client.accountInformation.listUserAccounts({
+        userId: userId,
+        userSecret: userSecret,
+      }),
+      "listUserAccounts"
+    );
+
+    return accountsResp.data || [];
+  }
+
+  async listTradeDetectionSubscriptions() {
+    if (!this.supportsTradeDetection()) {
+      throw new Error("SnapTrade SDK does not expose Trade Detection endpoints");
+    }
+
+    var response = await this.withRetry(
+      () => this.client.experimentalEndpoints.listSubscriptions(),
+      "listTradeDetectionSubscriptions"
+    );
+
+    return response.data || [];
+  }
+
+  async addTradeDetectionSubscription(accountId, checkIntervalSeconds) {
+    if (!this.supportsTradeDetection()) {
+      throw new Error("SnapTrade SDK does not expose Trade Detection endpoints");
+    }
+
+    var userId = this.credentials.userId;
+    var userSecret = this.credentials.userSecret;
+    var response = await this.withRetry(
+      () => this.client.experimentalEndpoints.addSubscription(
+        userId,
+        userSecret,
+        {
+          account_id: accountId,
+          check_interval_seconds: checkIntervalSeconds,
+        }
+      ),
+      "addTradeDetectionSubscription(" + accountId + ")"
+    );
+
+    return response.data || null;
+  }
+
+  async cancelTradeDetectionSubscription(accountId) {
+    if (!this.supportsTradeDetection()) {
+      throw new Error("SnapTrade SDK does not expose Trade Detection endpoints");
+    }
+
+    var response = await this.withRetry(
+      () => this.client.experimentalEndpoints.cancelSubscription({
+        account_id: accountId,
+      }),
+      "cancelTradeDetectionSubscription(" + accountId + ")"
+    );
+
+    return response.data || null;
+  }
+
+  async listRecentOrders(accountId, onlyExecuted) {
+    if (!this.supportsTradeDetection()) {
+      throw new Error("SnapTrade SDK does not expose recent-order endpoints");
+    }
+
+    var userId = this.credentials.userId;
+    var userSecret = this.credentials.userSecret;
+    var response = await this.withRetry(
+      () => this.client.experimentalEndpoints.getUserAccountRecentOrdersV2(
+        userId,
+        userSecret,
+        accountId,
+        onlyExecuted
+      ),
+      "listRecentOrders(" + accountId + ")"
+    );
+
+    var payload = response.data || {};
+    if (Array.isArray(payload)) {
+      return payload;
+    }
+    return payload.orders || [];
   }
 
   async fetchPrice(symbol) {

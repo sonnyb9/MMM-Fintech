@@ -10,11 +10,13 @@ module.exports = NodeHelper.create({
     this.dataPath = path.join(this.path, "cache.json");
     this.manualHoldingsPath = path.join(this.path, "manual-holdings.json");
     this.runtimeStatePath = path.join(this.path, "runtime-state.json");
+    this.tradeDetectionStatePath = path.join(this.path, "trade-detection-state.json");
     this.forceSyncFlagPath = path.join(this.path, "force-sync.flag");
     this.cryptoPriceInterval = null;
     this.stockPriceInterval = null;
     this.holdingsTimeout = null;
     this.forceSyncPollInterval = null;
+    this.tradeDetectionInterval = null;
     this.lastError = null;
     this.invalidSymbols = [];
     this.rateLimitedSymbols = [];
@@ -30,9 +32,11 @@ module.exports = NodeHelper.create({
     this.pendingHistoryRequests = [];
     this.runtimeStarted = false;
     this.isSyncingHoldings = false;
+    this.isPollingTradeDetection = false;
     this.instances = {};
     this.primaryInstanceId = null;
     this.providersInitialized = false;
+    this.tradeDetectionState = null;
     this.startForceSyncWatcher();
     if (!this.bootstrapInstancesFromMagicMirrorConfig()) {
       this.restorePersistedRuntimeState();
@@ -71,6 +75,359 @@ module.exports = NodeHelper.create({
     this.forceSyncPollInterval = setInterval(function() {
       self.checkForceSyncFlag();
     }, 15000);
+  },
+
+  normalizeTradeDetectionConfig: function(rawConfig) {
+    var config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+    var pollIntervalMs = parseInt(config.pollIntervalMs, 10);
+    var checkIntervalSeconds = parseInt(config.checkIntervalSeconds, 10);
+    var cooldownMs = parseInt(config.cooldownMs, 10);
+    var accountIds = Array.isArray(config.accountIds) ? config.accountIds : [];
+    var accountNames = Array.isArray(config.accountNames) ? config.accountNames : [];
+
+    return {
+      enabled: !!config.enabled,
+      autoSubscribe: !!config.autoSubscribe,
+      includePending: !!config.includePending,
+      baselineOnStart: config.baselineOnStart !== false,
+      pollIntervalMs: Number.isFinite(pollIntervalMs) && pollIntervalMs >= 60000 ? pollIntervalMs : (5 * 60 * 1000),
+      checkIntervalSeconds: Number.isFinite(checkIntervalSeconds) && checkIntervalSeconds >= 60 ? checkIntervalSeconds : 300,
+      cooldownMs: Number.isFinite(cooldownMs) && cooldownMs >= 0 ? cooldownMs : (10 * 60 * 1000),
+      accountIds: accountIds.filter(function(value) {
+        return typeof value === "string" && value.trim().length > 0;
+      }),
+      accountNames: accountNames.filter(function(value) {
+        return typeof value === "string" && value.trim().length > 0;
+      }).map(function(value) {
+        return value.toLowerCase();
+      })
+    };
+  },
+
+  getTradeDetectionConfig: function() {
+    return this.normalizeTradeDetectionConfig(this.config && this.config.snaptradeTradeDetection);
+  },
+
+  isTradeDetectionEnabled: function() {
+    var config = this.getTradeDetectionConfig();
+    return !!(
+      config.enabled &&
+      this.providers &&
+      this.providers.snaptrade &&
+      typeof this.providers.snaptrade.listRecentOrders === "function"
+    );
+  },
+
+  clearTradeDetectionWatcher: function() {
+    if (this.tradeDetectionInterval) {
+      clearInterval(this.tradeDetectionInterval);
+      this.tradeDetectionInterval = null;
+    }
+  },
+
+  scheduleTradeDetectionWatcher: function() {
+    var self = this;
+    var config = this.getTradeDetectionConfig();
+
+    this.clearTradeDetectionWatcher();
+
+    if (!this.isTradeDetectionEnabled()) {
+      return;
+    }
+
+    this.log("SnapTrade trade detection checks scheduled every " + (config.pollIntervalMs / 60000) + " minutes");
+
+    this.tradeDetectionInterval = setInterval(function() {
+      self.pollTradeDetection();
+    }, config.pollIntervalMs);
+  },
+
+  loadTradeDetectionState: function() {
+    if (this.tradeDetectionState) {
+      return this.tradeDetectionState;
+    }
+
+    var fallback = {
+      accounts: {},
+      subscriptions: {},
+      lastTriggeredAt: null,
+      savedAt: null
+    };
+
+    if (!fs.existsSync(this.tradeDetectionStatePath)) {
+      this.tradeDetectionState = fallback;
+      return this.tradeDetectionState;
+    }
+
+    try {
+      var parsed = JSON.parse(fs.readFileSync(this.tradeDetectionStatePath, "utf8"));
+      this.tradeDetectionState = Object.assign({}, fallback, parsed || {});
+      if (!this.tradeDetectionState.accounts || typeof this.tradeDetectionState.accounts !== "object") {
+        this.tradeDetectionState.accounts = {};
+      }
+      if (!this.tradeDetectionState.subscriptions || typeof this.tradeDetectionState.subscriptions !== "object") {
+        this.tradeDetectionState.subscriptions = {};
+      }
+      return this.tradeDetectionState;
+    } catch (error) {
+      this.logWarning("TRADE_DETECTION", "Failed to parse trade detection state", error.message);
+      this.tradeDetectionState = fallback;
+      return this.tradeDetectionState;
+    }
+  },
+
+  saveTradeDetectionState: function() {
+    if (!this.tradeDetectionState) {
+      return;
+    }
+
+    try {
+      this.tradeDetectionState.savedAt = new Date().toISOString();
+      fs.writeFileSync(this.tradeDetectionStatePath, JSON.stringify(this.tradeDetectionState, null, 2));
+    } catch (error) {
+      this.logWarning("TRADE_DETECTION", "Failed to persist trade detection state", error.message);
+    }
+  },
+
+  isSnaptradeFeatureDeniedError: function(error) {
+    var status = error && error.response && error.response.status;
+    return status === 401 || status === 403;
+  },
+
+  selectTradeDetectionAccounts: function(accounts, config) {
+    var filtered = Array.isArray(accounts) ? accounts.slice() : [];
+
+    if (config.accountIds.length > 0) {
+      filtered = filtered.filter(function(account) {
+        return config.accountIds.indexOf(account.id) !== -1;
+      });
+    }
+
+    if (config.accountNames.length > 0) {
+      filtered = filtered.filter(function(account) {
+        var haystack = [
+          account.name || "",
+          account.institution_name || ""
+        ].join(" ").toLowerCase();
+        for (var i = 0; i < config.accountNames.length; i++) {
+          if (haystack.indexOf(config.accountNames[i]) !== -1) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+
+    return filtered;
+  },
+
+  getRecentOrderTime: function(order) {
+    if (!order || typeof order !== "object") {
+      return null;
+    }
+
+    var candidates = [
+      order.time_executed,
+      order.time_updated,
+      order.time_placed,
+      order.timestamp,
+      order.created_date
+    ];
+
+    for (var i = 0; i < candidates.length; i++) {
+      if (!candidates[i]) {
+        continue;
+      }
+      var parsed = new Date(candidates[i]);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    }
+
+    return null;
+  },
+
+  buildRecentOrderMarker: function(order) {
+    if (!order || typeof order !== "object") {
+      return "unknown";
+    }
+
+    return [
+      order.brokerage_order_id || "",
+      order.brokerage_group_order_id || "",
+      order.status || "",
+      order.action || "",
+      order.filled_quantity || "",
+      order.total_quantity || "",
+      this.getRecentOrderTime(order) || ""
+    ].join("|");
+  },
+
+  summarizeRecentOrder: function(order) {
+    var symbol = "";
+    if (order && order.universal_symbol && order.universal_symbol.symbol) {
+      symbol = order.universal_symbol.symbol;
+    } else if (order && order.option_symbol && order.option_symbol.symbol) {
+      symbol = order.option_symbol.symbol;
+    }
+
+    return {
+      brokerageOrderId: order && order.brokerage_order_id ? order.brokerage_order_id : null,
+      symbol: symbol || null,
+      action: order && order.action ? order.action : null,
+      status: order && order.status ? order.status : null,
+      filledQuantity: order && order.filled_quantity ? order.filled_quantity : null,
+      time: this.getRecentOrderTime(order)
+    };
+  },
+
+  ensureTradeDetectionSubscriptions: async function(accounts, config, state) {
+    if (!config.autoSubscribe || !accounts.length) {
+      return;
+    }
+
+    var subscriptions = await this.providers.snaptrade.listTradeDetectionSubscriptions();
+    var activeByAccountId = {};
+    for (var i = 0; i < subscriptions.length; i++) {
+      var subscription = subscriptions[i];
+      var accountId = subscription.account_id || subscription.accountId || subscription.brokerage_account_id;
+      if (accountId) {
+        activeByAccountId[accountId] = subscription;
+        state.subscriptions[accountId] = {
+          active: true,
+          checkIntervalSeconds: subscription.check_interval_seconds || subscription.checkIntervalSeconds || null,
+          status: subscription.status || null,
+          updatedAt: new Date().toISOString()
+        };
+      }
+    }
+
+    for (var j = 0; j < accounts.length; j++) {
+      var account = accounts[j];
+      if (activeByAccountId[account.id]) {
+        continue;
+      }
+
+      var created = await this.providers.snaptrade.addTradeDetectionSubscription(account.id, config.checkIntervalSeconds);
+      state.subscriptions[account.id] = {
+        active: true,
+        checkIntervalSeconds: created && (created.check_interval_seconds || created.checkIntervalSeconds) || config.checkIntervalSeconds,
+        status: created && created.status ? created.status : "created",
+        updatedAt: new Date().toISOString()
+      };
+      this.log("Created SnapTrade Trade Detection subscription for " + (account.name || account.id));
+    }
+  },
+
+  pollTradeDetection: async function() {
+    var self = this;
+    var config = this.getTradeDetectionConfig();
+
+    if (!config.enabled || !this.providers.snaptrade) {
+      return;
+    }
+
+    if (this.isPollingTradeDetection) {
+      this.log("Trade detection poll already in progress, skipping duplicate request");
+      return;
+    }
+
+    this.isPollingTradeDetection = true;
+
+    try {
+      var state = this.loadTradeDetectionState();
+      var accounts = await this.providers.snaptrade.listAccounts();
+      var selectedAccounts = this.selectTradeDetectionAccounts(accounts, config);
+
+      if (selectedAccounts.length === 0) {
+        this.logWarning("TRADE_DETECTION", "Trade detection enabled but no matching SnapTrade accounts were selected");
+        return;
+      }
+
+      try {
+        await this.ensureTradeDetectionSubscriptions(selectedAccounts, config, state);
+      } catch (subscriptionError) {
+        if (this.isSnaptradeFeatureDeniedError(subscriptionError)) {
+          this.logWarning("TRADE_DETECTION", "Trade Detection subscription management is not available for this SnapTrade client", subscriptionError.message);
+        } else {
+          this.logWarning("TRADE_DETECTION", "Failed to manage Trade Detection subscriptions", subscriptionError.message);
+        }
+      }
+
+      var nowIso = new Date().toISOString();
+      var shouldForceSync = false;
+      var triggerSummaries = [];
+
+      for (var i = 0; i < selectedAccounts.length; i++) {
+        var account = selectedAccounts[i];
+        var orders = await this.providers.snaptrade.listRecentOrders(account.id, !config.includePending);
+        var accountState = state.accounts[account.id] || {};
+        var normalizedOrders = [];
+
+        for (var j = 0; j < orders.length; j++) {
+          normalizedOrders.push({
+            marker: this.buildRecentOrderMarker(orders[j]),
+            time: this.getRecentOrderTime(orders[j]),
+            summary: this.summarizeRecentOrder(orders[j])
+          });
+        }
+
+        normalizedOrders.sort(function(a, b) {
+          var aTime = a.time ? new Date(a.time).getTime() : 0;
+          var bTime = b.time ? new Date(b.time).getTime() : 0;
+          return bTime - aTime;
+        });
+
+        if (normalizedOrders.length === 0) {
+          accountState.lastCheckedAt = nowIso;
+          accountState.accountName = account.name || null;
+          state.accounts[account.id] = accountState;
+          continue;
+        }
+
+        var newest = normalizedOrders[0];
+        var hasBaseline = !!accountState.lastSeenMarker;
+        var changed = newest.marker !== accountState.lastSeenMarker;
+
+        accountState.lastSeenMarker = newest.marker;
+        accountState.lastSeenTime = newest.time;
+        accountState.lastSeenSummary = newest.summary;
+        accountState.lastCheckedAt = nowIso;
+        accountState.accountName = account.name || null;
+        state.accounts[account.id] = accountState;
+
+        if (!hasBaseline && config.baselineOnStart) {
+          continue;
+        }
+
+        if (changed) {
+          shouldForceSync = true;
+          triggerSummaries.push((account.name || account.id) + " " + JSON.stringify(newest.summary));
+        }
+      }
+
+      if (shouldForceSync) {
+        var lastTriggeredAtMs = state.lastTriggeredAt ? new Date(state.lastTriggeredAt).getTime() : 0;
+        var nowMs = Date.now();
+        if (!lastTriggeredAtMs || (nowMs - lastTriggeredAtMs) >= config.cooldownMs) {
+          state.lastTriggeredAt = new Date(nowMs).toISOString();
+          this.log("SnapTrade trade detection saw new recent order activity: " + triggerSummaries.join("; "));
+          this.forceSyncHoldings("SnapTrade trade detection");
+        } else {
+          this.log("SnapTrade trade detection saw new activity but cooldown is still active");
+        }
+      }
+
+      this.saveTradeDetectionState();
+    } catch (error) {
+      if (this.isSnaptradeFeatureDeniedError(error)) {
+        this.logWarning("TRADE_DETECTION", "Recent-order polling is not available for this SnapTrade client", error.message);
+      } else {
+        this.logWarning("TRADE_DETECTION", "Trade detection poll failed", error.message);
+      }
+    } finally {
+      self.isPollingTradeDetection = false;
+    }
   },
 
   getMagicMirrorRoot: function() {
@@ -465,6 +822,7 @@ module.exports = NodeHelper.create({
     if (this.runtimeStarted) {
       this.schedulePriceUpdates();
       this.scheduleNextHoldingsSync();
+      this.scheduleTradeDetectionWatcher();
     }
   },
 
@@ -751,6 +1109,7 @@ module.exports = NodeHelper.create({
     this.refreshMarketState();
     this.schedulePriceUpdates();
     this.scheduleNextHoldingsSync();
+    this.scheduleTradeDetectionWatcher();
   },
 
   getCachedUSEquityMarketOpen: function() {

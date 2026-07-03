@@ -14,6 +14,7 @@ cache.json
 history.json
 history-backup.json
 runtime-state.json
+trade-detection-state.json
 force-sync.flag
 
 # SnapTrade
