@@ -19,10 +19,12 @@ class SnapTradeProvider {
 
     try {
       this.credentials = this.loadCredentials();
-      const { Snaptrade } = require("snaptrade-typescript-sdk");
+      const { Snaptrade, SnaptradeAuth } = require("snaptrade-typescript-sdk");
       this.client = new Snaptrade({
-        clientId: this.credentials.clientId,
-        consumerKey: this.credentials.consumerKey,
+        auth: SnaptradeAuth.commercialApiKey({
+          clientId: this.credentials.clientId,
+          consumerKey: this.credentials.consumerKey,
+        }),
       });
       return true;
     } catch (err) {
@@ -308,14 +310,12 @@ class SnapTradeProvider {
     var userId = this.credentials.userId;
     var userSecret = this.credentials.userSecret;
     var response = await this.withRetry(
-      () => this.client.experimentalEndpoints.addSubscription(
+      () => this.client.experimentalEndpoints.addSubscription({
         userId,
         userSecret,
-        {
-          account_id: accountId,
-          check_interval_seconds: checkIntervalSeconds,
-        }
-      ),
+        account_id: accountId,
+        check_interval_seconds: checkIntervalSeconds,
+      }),
       "addTradeDetectionSubscription(" + accountId + ")"
     );
 
@@ -345,12 +345,12 @@ class SnapTradeProvider {
     var userId = this.credentials.userId;
     var userSecret = this.credentials.userSecret;
     var response = await this.withRetry(
-      () => this.client.experimentalEndpoints.getUserAccountRecentOrdersV2(
+      () => this.client.experimentalEndpoints.getUserAccountRecentOrdersV2({
         userId,
         userSecret,
         accountId,
-        onlyExecuted
-      ),
+        onlyExecuted,
+      }),
       "listRecentOrders(" + accountId + ")"
     );
 

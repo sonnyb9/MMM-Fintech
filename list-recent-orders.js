@@ -76,12 +76,12 @@ async function main() {
 
   for (let i = 0; i < selectedAccounts.length; i += 1) {
     const account = selectedAccounts[i];
-    const response = await client.experimentalEndpoints.getUserAccountRecentOrdersV2(
-      credentials.userId,
-      credentials.userSecret,
-      account.id,
-      onlyExecuted
-    );
+    const response = await client.experimentalEndpoints.getUserAccountRecentOrdersV2({
+      userId: credentials.userId,
+      userSecret: credentials.userSecret,
+      accountId: account.id,
+      onlyExecuted,
+    });
     const orders = Array.isArray(response.data) ? response.data : (response.data && response.data.orders) || [];
     results.push({
       account: {

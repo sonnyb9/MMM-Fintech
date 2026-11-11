@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { Snaptrade } = require("snaptrade-typescript-sdk");
+const { Snaptrade, SnaptradeAuth } = require("snaptrade-typescript-sdk");
 
 const KEY_PATH = path.join(os.homedir(), ".mmm-fintech-key");
 const ENC_PATH = path.join(__dirname, "snaptrade-credentials.enc");
@@ -30,8 +30,10 @@ async function main() {
   var creds = decryptCredentials(ENC_PATH, key);
 
   var snaptrade = new Snaptrade({
-    clientId: creds.clientId,
-    consumerKey: creds.consumerKey,
+    auth: SnaptradeAuth.commercialApiKey({
+      clientId: creds.clientId,
+      consumerKey: creds.consumerKey,
+    }),
   });
 
   console.log("Generating Connection Portal URL...\n");
